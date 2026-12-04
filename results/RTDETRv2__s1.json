@@ -1,0 +1,11 @@
+{
+ "model": "RTDETRv2__s1",
+ "mAP50": 0.9462,
+ "pass": true,
+ "threshold": 0.6,
+ "config": "configs/rtdetrv2/rtdetrv2_r18vd_120e_coco.yml",
+ "init": "rtdetrv2_r18vd_120e_coco_rerun_48.1.pth",
+ "epochs": 30,
+ "seed": 1,
+ "commit": "df2a96c8c3a098567a1149bf0248da6efe6d495d"
+}

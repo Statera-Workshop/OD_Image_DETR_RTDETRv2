@@ -1,0 +1,9 @@
+runs/
+__pycache__/
+*.pyc
+*.pth
+*.pt
+*.zip
+upstream/
+checkpoints/
+*.log
