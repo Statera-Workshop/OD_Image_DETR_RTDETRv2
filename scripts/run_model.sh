@@ -36,6 +36,14 @@ case $M in
  HDETR)             FAM=detrex; CFG=projects/h_deformable_detr/configs/h_deformable_detr_r50_two_stage_12ep.py; CK=h_deformable_detr_r50_two_stage_12ep_modified_train_net.pth;;
  PnPDETR)           FAM=detrex; CFG=projects/pnp_detr/configs/pnp_detr_r50_300ep.py; CK=none; [[ $NAME =~ __ep ]] || EP=100;;
  SQRDETR)           FAM=detrex; CFG=projects/sqr_detr/configs/dab_detr_r50_50ep_sqr.py; CK=sqr_dab_detr_r50_50ep.pth;;
+ StableDINO)        FAM=detrex; CFG=projects/stabledino/configs/stabledino_r50_4scale_12ep.py; CK=none;;
+ LWDETR)     FAM=lw;  CK=misc/LWDETR_small_60e_coco.pth;;
+ MSDETR)     FAM=ms;  CK=misc/msdetr;;
+ LiteDETR)   FAM=lite; CK=misc/lite_r50_s3ex1_50.2.pth;;
+ SalienceDETR) FAM=sal; CK=misc/salience_detr_resnet50_800_1333_coco_1x.pth;;
+ DDQDETR)    FAM=mm; CFG=configs/ddq/ddq-detr-4scale_r50_8xb2-12e_coco.py; CK=mmdet/ddq_r50_4scale_12e.pth;;
+ CoDETR)     FAM=mm; CFG=projects/CO-DETR/configs/codino/co_dino_5scale_r50_8xb2_1x_coco.py; CK=mmdet/co_dino_5scale_r50_1x.pth;;
+ RFDETR)     FAM=rf; CFG="RFDETRSmall (rfdetr 1.13.0)"; CK="rfdetr Small COCO (auto-download)";;
  *) echo "unknown model $M"; exit 2;;
 esac
 echo "[$(date +%F' '%T)] $NAME start gpu=$2 epochs=$EP seed=$SEED"
@@ -47,6 +55,34 @@ if [ $FAM = detrex ]; then
      train.output_dir="$O" train.max_iter=$MAX_ITER train.eval_period=$MAX_ITER train.checkpointer.period=$MAX_ITER \
      train.seed=$SEED dataloader.train.total_batch_size=4 $INIT
   DETS=$O/coco_instances_results.json
+elif [ $FAM = lw ] || [ $FAM = ms ] || [ $FAM = lite ] || [ $FAM = sal ] || [ $FAM = mm ] || [ $FAM = rf ]; then
+  L=$FL36/coco_layout; export DUMP_DETS=$O/dets_test.json PYTHONPATH=$KIT
+  [ $FAM = mm ] && conda activate detr_mmdet || { [ $FAM = rf ] && conda activate detr_rfdetr || { conda activate detr_misc; export CUDA_HOME=$CONDA_PREFIX; }; }
+  if [ ! -e "$O/TRAIN_DONE" ]; then rm -f "$DUMP_DETS"
+  case $FAM in
+   lw) R=$UP/LW-DETR; CFG="lwdetr_small (scripts/lwdetr_small_coco_train.sh)"; cd $R; PYTHONPATH=$KIT:$R/models/ops python -u main.py --lr 1e-4 --lr_encoder 1.5e-4 --batch_size 4 --weight_decay 1e-4 \
+        --epochs $EP --lr_drop $EP --lr_vit_layer_decay 0.8 --lr_component_decay 0.7 --encoder vit_tiny --vit_encoder_num_layers 10 \
+        --window_block_indexes 0 1 3 6 7 9 --out_feature_indexes 2 4 5 9 --dec_layers 3 --group_detr 13 --two_stage --projector_scale P4 \
+        --hidden_dim 256 --sa_nheads 8 --ca_nheads 16 --dec_n_points 2 --bbox_reparam --lite_refpoint_refine --ia_bce_loss --cls_loss_coef 1 \
+        --num_select 300 --dataset_file coco --coco_path $L --square_resize_div_64 --use_ema --pretrain_weights $CKPT/$CK --output_dir $O --seed $SEED;;
+   ms) R=$UP/MS-DETR; CFG="ms_detr_300 (scripts/train_ms_detr_300.sh)"; cd $R; SRC=$(find $CKPT/$CK -name "*.pth" | grep -v pp | head -1)
+       python -c "import torch,sys;c=torch.load(sys.argv[1],map_location='cpu',weights_only=False);torch.save({'model':c.get('model',c)},sys.argv[2])" "$SRC" $O/init_model_only.pth
+       PYTHONPATH=$KIT:$R/models/ops python -u main.py --output_dir $O --with_box_refine --two_stage --dim_feedforward 2048 --epochs $EP --lr_drop $((EP*11/12)) \
+        --coco_path $L --num_queries 300 --use_ms_detr --use_aux_ffn --cls_loss_coef 1 --o2m_cls_loss_coef 2 --enc_cls_loss_coef 2 \
+        --enc_bbox_loss_coef 5 --enc_giou_loss_coef 2 --resume $O/init_model_only.pth --batch_size 4 --seed $SEED; CK=$(basename $SRC);;
+   lite) R=$UP/Lite-DETR; CFG="config/DINO/DINO_4scale.py num_expansion=1 enc_scale=3 (H3L1-(6+1)x1)"; cd $R; PYTHONPATH=$KIT:$R/models/dino/ops python -u main.py \
+        -c config/DINO/DINO_4scale.py --dataset_file coco --coco_path $L --output_dir $O --pretrain_model_path $CKPT/$CK --seed $SEED \
+        --options epochs=$EP lr_drop=$((EP*11/12)) num_expansion=1 enc_scale=3 batch_size=4;;
+   sal) R=$UP/Salience-DETR; CFG=configs/salience_detr/salience_detr_resnet50_800_1333.py; cd $R
+        sed -e "s#^num_epochs = .*#num_epochs = $EP#" -e "s#^batch_size = .*#batch_size = 4#" -e "s#^coco_path = .*#coco_path = \"$L\"#" \
+            -e "s#^output_dir = .*#output_dir = \"$O\"#" -e "s#^resume_from_checkpoint = .*#resume_from_checkpoint = \"$CKPT/$CK\"#" \
+            -e "s#milestones=\[10\]#milestones=[$((EP*10/12))]#" configs/train_config.py > $O/train_config.py
+        python -u main.py --config-file $O/train_config.py --mixed-precision fp16 --seed $SEED;;
+   mm) R=$UP/mmdetection; cd $R; MAX_EP=$EP SEED=$SEED python $KIT/mmdet_train.py $CFG $O $CKPT/$CK; cp $O/dets.bbox.json "$DUMP_DETS";;
+   rf) R=$KIT; python $KIT/rfdetr_run.py --size Small --epochs $EP --seed $SEED --out $O;;
+  esac
+  [ -s "$DUMP_DETS" ] && touch "$O/TRAIN_DONE"; fi
+  DETS=$DUMP_DETS
 else
   conda activate detr_rtfam
   case $FAM in
